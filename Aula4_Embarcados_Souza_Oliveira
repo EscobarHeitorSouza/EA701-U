@@ -1,0 +1,93 @@
+from machine import Pin, PWM, ADC
+import utime
+
+# --- Configuração PWM em GPIO0 ---
+pwm_pin = Pin(0)           # Define GPIO0 como saída
+pwm = PWM(pwm_pin)         # Habilita módulo PWM na GPIO0
+pwm.freq(1000)             # Frequência inicial = 1 kHz
+pwm.duty_u16(32768)        # Duty cycle inicial = 50% (32768/65535)
+
+# --- Probe em GPIO2 ---
+probe = Pin(2, Pin.IN)     # Entrada digital para medir o sinal PWM
+
+# --- Joystick ---
+adc_x = ADC(Pin(27))       # Eixo X -> controle da frequência
+adc_y = ADC(Pin(26))       # Eixo Y -> controle do duty cycle
+
+# --- Botões A (GPIO5) e B (GPIO6) ---
+btnA = Pin(5, Pin.IN, Pin.PULL_UP)   # Botão A com resistor de pull-up interno
+btnB = Pin(6, Pin.IN, Pin.PULL_UP)   # Botão B com resistor de pull-up interno
+
+# --- Variáveis globais ---
+freq = 1000   # Frequência em Hz
+duty = 50     # Duty cycle em %
+
+# --- Função para medir PWM (usando GPIO2 como probe) ---
+def medir_pwm(pin, timeout=1000000):
+    t0 = utime.ticks_us()
+
+    # Aguarda borda de subida
+    while pin.value() == 0:
+        if utime.ticks_diff(utime.ticks_us(), t0) > timeout:
+            return None, None
+
+    t1 = utime.ticks_us()
+
+    # Mede tempo em nível alto
+    while pin.value() == 1:
+        if utime.ticks_diff(utime.ticks_us(), t0) > timeout:
+            return None, None
+    t2 = utime.ticks_us()
+
+    # Mede tempo em nível baixo
+    while pin.value() == 0:
+        if utime.ticks_diff(utime.ticks_us(), t0) > timeout:
+            return None, None
+    t3 = utime.ticks_us()
+
+    # Cálculo do período e Ton
+    periodo = utime.ticks_diff(t3, t1)
+    ton = utime.ticks_diff(t2, t1)
+
+    # Frequência e duty medidos
+    freq_m = 1000000 / periodo
+    duty_m = (ton / periodo) * 100
+
+    return freq_m, duty_m
+
+
+# --- Loop principal ---
+while True:
+    # --- Leitura do joystick ---
+    val_x = adc_x.read_u16()
+    val_y = adc_y.read_u16()
+
+    # Mapear eixo X para frequência (100 Hz a 10 kHz)
+    freq = int(100 + (val_x / 65535) * (10000 - 100))
+
+    # Mapear eixo Y para duty cycle (0 a 100 %)
+    duty = int((val_y / 65535) * 100)
+
+    # --- Ajuste fino com botões ---
+    if btnA.value() == 0:  # Botão A incrementa duty
+        duty = min(100, duty + 1)
+    if btnB.value() == 0:  # Botão B decrementa duty
+        duty = max(0, duty - 1)
+
+    # --- Atualiza PWM ---
+    pwm.freq(freq)                             # Define nova frequência
+    pwm.duty_u16(int(duty * 65535 / 100))      # Converte % para valor 16 bits
+
+    # --- Mede no probe ---
+    freq_m, duty_m = medir_pwm(probe)
+
+    # --- Exibe no terminal ---
+    print(f"Freq configurada: {freq} Hz | Duty configurado: {duty} %")
+
+    if freq_m and duty_m:  # Se medição foi válida
+        print(f"Freq medida: {int(freq_m)} Hz | Duty medido: {int(duty_m)} %")
+    else:
+        print("Medindo...")
+
+    print("-" * 40)  # Separador visual
+    utime.sleep(0.5)
